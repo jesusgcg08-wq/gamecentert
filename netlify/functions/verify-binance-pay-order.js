@@ -118,7 +118,11 @@ exports.handler = async function (event) {
 
   // Binance Pay liquida en USDT, 1:1 con USD -- a diferencia de Pago Movil
   // aqui NO se multiplica por la tasa de cambio.
-  const totalUsd = Number(option.priceUsd) * (1 - discountPercent / 100);
+  // Se redondea a centavos IGUAL que la pagina (toFixed(2)): el cliente paga
+  // exactamente lo que ve en pantalla. Antes se comparaba contra el precio
+  // sin redondear (ej. 0.758) y un pago correcto de 0.76 salia rechazado
+  // con "el monto ($0.76) no coincide con el total ($0.76)".
+  const totalUsd = Number((Number(option.priceUsd) * (1 - discountPercent / 100)).toFixed(2));
   const cleanTxId = String(transactionId).trim();
 
   // ---- 4) Candado momentaneo por referencia: evita que un doble click o
@@ -171,7 +175,7 @@ exports.handler = async function (event) {
 
     // A diferencia de pago movil, aqui el monto debe coincidir EXACTO --
     // solo se tolera el redondeo de punto flotante, no una diferencia real.
-    if (Math.abs(pabiloResult.amount - totalUsd) > AMOUNT_TOLERANCE_USD) {
+    if (Math.abs(Math.round(pabiloResult.amount * 100) - Math.round(totalUsd * 100)) > Math.round(AMOUNT_TOLERANCE_USD * 100)) {
       return fail(
         400,
         `El monto verificado ($${pabiloResult.amount.toFixed(2)}) no coincide con el total de tu pedido ($${totalUsd.toFixed(2)}). Si crees que es un error, contactanos por WhatsApp.`,
