@@ -5,9 +5,9 @@
 // pedido con permisos de servidor (firebase-admin) y, si el producto es de
 // recarga automatica, dispara Central One de inmediato reusando
 // lib/centralone.js. Misma estructura EXACTA que verify-pago-movil-order.js,
-// solo cambia: la cuenta de Pabilo que se consulta, y que el monto debe
-// coincidir EXACTO (no hay margen "puede ser mas"), porque en USDT no
-// aplica la logica de redondeo de tasa de cambio en bolivares.
+// solo cambia: la cuenta de Pabilo que se consulta, y que el monto se
+// compara en USDT (sin tasa de cambio): pagar lo justo o de mas se acepta,
+// pagar de menos se rechaza.
 //
 // Variables de entorno necesarias:
 //   FIREBASE_SERVICE_ACCOUNT_BASE64 (ya la tienes, la usa lib/firebase-admin)
@@ -20,9 +20,6 @@
 //                                  GENERIC que pago movil -- tu proveedor
 //                                  de Pabilo confirmo que la API es
 //                                  identica, solo cambia el userBankId)
-//   PABILO_BINANCE_AMOUNT_TOLERANCE_USD (default 0.001, solo para
-//                                  redondeo de punto flotante, NO es un
-//                                  margen real como en pago movil)
 
 const admin = require("./lib/firebase");
 const { verifyPabiloPayment } = require("./lib/pabilo");
@@ -30,8 +27,6 @@ const { createCentralOneOrder, triggerVoucherFollowup } = require("./lib/central
 const { opcionReal, porcentajeCupon, textoCorto, referenciaValida, pagoUsadoRef, dentroDelLimite } = require("./lib/seguridad");
 
 const db = admin.firestore();
-
-const AMOUNT_TOLERANCE_USD = parseFloat(process.env.PABILO_BINANCE_AMOUNT_TOLERANCE_USD || "0.001");
 
 function fail(statusCode, message, extra = {}) {
   return { statusCode, body: JSON.stringify({ success: false, message, ...extra }) };
@@ -173,12 +168,12 @@ exports.handler = async function (event) {
       return fail(409, "Este comprobante ya fue verificado en otro pedido.");
     }
 
-    // A diferencia de pago movil, aqui el monto debe coincidir EXACTO --
-    // solo se tolera el redondeo de punto flotante, no una diferencia real.
-    if (Math.abs(Math.round(pabiloResult.amount * 100) - Math.round(totalUsd * 100)) > Math.round(AMOUNT_TOLERANCE_USD * 100)) {
+    // Se compara en centavos: si paga lo justo o de mas, se acepta; si paga
+    // aunque sea un centavo de menos, se rechaza.
+    if (Math.round(pabiloResult.amount * 100) < Math.round(totalUsd * 100)) {
       return fail(
         400,
-        `El monto verificado ($${pabiloResult.amount.toFixed(2)}) no coincide con el total de tu pedido ($${totalUsd.toFixed(2)}). Si crees que es un error, contactanos por WhatsApp.`,
+        `El monto que pagaste ($${pabiloResult.amount.toFixed(2)}) es menor que el total de tu pedido ($${totalUsd.toFixed(2)}). Contactanos por WhatsApp con tu comprobante.`,
         { code: "INSUFFICIENT_AMOUNT" }
       );
     }
