@@ -53,7 +53,7 @@ async function loadDepositHistory(uid) {
         return `
         <div class="order-card">
           <div>
-            <strong>Deposito de $${(dep.amountUsdRequested || 0).toFixed(2)}</strong>
+            <strong>Deposito de $${(dep.amountUsdCredited || dep.amountUsdRequested || 0).toFixed(2)}</strong>
             <div style="color:var(--text-muted); font-size:0.85rem; margin-top:4px;">${fecha}</div>
           </div>
           <div style="text-align:right;">

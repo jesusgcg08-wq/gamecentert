@@ -1,8 +1,9 @@
 // Netlify Function: verifica un deposito a la Wallet pagado con Binance Pay
 // (USDT) contra Pabilo -- mismo patron que wallet-verify-deposit.js (Pago
 // Movil), solo que usa el userBankId de tu cuenta Binance (igual que
-// verify-binance-pay-order.js) y el monto debe coincidir EXACTO en USD (no
-// hay tasa de cambio de por medio, 1 USDT = 1 USD).
+// verify-binance-pay-order.js). Se compara en centavos de USD (1 USDT = 1
+// USD): si paga lo pedido o de mas, se acredita LO QUE PAGO de verdad; si
+// paga de menos, no se acredita nada.
 
 const admin = require("./lib/firebase");
 const { verifyPabiloPayment } = require("./lib/pabilo");
@@ -10,10 +11,6 @@ const { montoValido, referenciaValida, pagoUsadoRef, dentroDelLimite } = require
 const { leerSaldo, guardarSaldo } = require("./lib/wallet");
 
 const db = admin.firestore();
-
-// Solo tolerancia de redondeo de punto flotante, NO un margen real como en
-// Pago Movil (ahi la tasa de cambio puede variar unos centimos).
-const AMOUNT_TOLERANCE_USD = parseFloat(process.env.PABILO_BINANCE_AMOUNT_TOLERANCE_USD || "0.001");
 
 function fail(statusCode, message, extra = {}) {
   return { statusCode, body: JSON.stringify({ success: false, message, ...extra }) };
@@ -100,7 +97,11 @@ exports.handler = async function (event) {
       return fail(409, "Este comprobante ya fue verificado antes.");
     }
 
-    const amountOk = Math.abs(pabiloResult.amount - amountUsd) <= AMOUNT_TOLERANCE_USD;
+    const paidCents = Math.round(pabiloResult.amount * 100);
+    const amountOk = paidCents >= Math.round(amountUsd * 100);
+    // Lo que se acredita es lo que el cliente pago de verdad (segun Pabilo),
+    // no lo que escribio en la pagina: si pago de mas, se le acredita todo.
+    const creditUsd = paidCents / 100;
 
     // ---- 4) El deposito SIEMPRE se registra en walletDeposits, alcance o
     // no el monto -- para que quede visible en el panel admin. ----
@@ -112,10 +113,13 @@ exports.handler = async function (event) {
       paymentProof: { transactionId: cleanTxId },
       pabiloReference: pabiloResult.reference || cleanTxId,
       pabiloAmountUsd: pabiloResult.amount,
+      amountUsdCredited: amountOk ? creditUsd : 0,
       status: amountOk ? "acreditando" : "rechazado",
       adminNote: amountOk
-        ? ""
-        : `Monto no coincide: el cliente pago $${pabiloResult.amount.toFixed(2)} y el deposito solicitado era $${amountUsd.toFixed(2)}. Referencia verificada correctamente por Pabilo.`,
+        ? creditUsd > amountUsd
+          ? `Pago de mas: pidio $${amountUsd.toFixed(2)} y pago $${creditUsd.toFixed(2)}; se acredito lo pagado.`
+          : ""
+        : `Pago de menos: el cliente pago $${pabiloResult.amount.toFixed(2)} y el deposito solicitado era $${amountUsd.toFixed(2)}. Referencia verificada correctamente por Pabilo.`,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
     };
     await depositRef.set(depositData);
@@ -123,7 +127,7 @@ exports.handler = async function (event) {
     if (!amountOk) {
       return fail(
         400,
-        `El monto verificado ($${pabiloResult.amount.toFixed(2)}) no coincide con el deposito solicitado ($${amountUsd.toFixed(2)}). No se acredito saldo. Contacta a soporte por WhatsApp con tu comprobante a la mano.`,
+        `El monto que pagaste ($${pabiloResult.amount.toFixed(2)}) es menor que el deposito solicitado ($${amountUsd.toFixed(2)}). No se acredito saldo. Contacta a soporte por WhatsApp con tu comprobante a la mano.`,
         { code: "INSUFFICIENT_AMOUNT", depositId: depositRef.id }
       );
     }
@@ -133,13 +137,13 @@ exports.handler = async function (event) {
     // En la MISMA transaccion se marca el pago como usado para siempre: si
     // ya se habia usado (en un pedido o en otro deposito), no se acredita.
     const usadoRef = pagoUsadoRef(db, "bn", pabiloResult.reference || cleanTxId);
-    let newBalanceUsd = amountUsd;
+    let newBalanceUsd = creditUsd;
     try {
       await db.runTransaction(async (tx) => {
         const usadoSnap = await tx.get(usadoRef);
         if (usadoSnap.exists) throw new Error("PAGO_YA_USADO");
         const { saldo: currentBalance, migracion } = await leerSaldo(tx, db, uid, { excluirDepositoId: depositRef.id });
-        newBalanceUsd = Math.round((currentBalance + amountUsd) * 100) / 100;
+        newBalanceUsd = Math.round((currentBalance + creditUsd) * 100) / 100;
         tx.create(usadoRef, { uid, type: "wallet_deposit_binance", depositId: depositRef.id, usedAt: admin.firestore.FieldValue.serverTimestamp() });
         guardarSaldo(tx, db, uid, newBalanceUsd, migracion);
         tx.update(depositRef, { status: "completado" });
@@ -160,7 +164,7 @@ exports.handler = async function (event) {
       statusCode: 200,
       body: JSON.stringify({
         success: true,
-        amountUsd,
+        amountUsd: creditUsd,
         reference: cleanTxId,
         newBalanceUsd,
         date: new Date().toISOString(),
